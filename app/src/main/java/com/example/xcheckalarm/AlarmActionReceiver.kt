@@ -1,12 +1,8 @@
 package com.example.xcheckalarm
 
-import android.app.AlarmManager
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.widget.Toast
 
 class AlarmActionReceiver : BroadcastReceiver() {
@@ -14,51 +10,59 @@ class AlarmActionReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_SNOOZE = "com.example.xcheckalarm.ACTION_SNOOZE"
         const val ACTION_DISMISS = "com.example.xcheckalarm.ACTION_DISMISS"
+        const val ACTION_CANCEL_SNOOZE = "com.example.xcheckalarm.ACTION_CANCEL_SNOOZE"
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        val notificationManager =
-            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
-        // 先停止鈴聲並取消當前通知
-        AlarmReceiver.stopRingtone()
-        notificationManager.cancel(AlarmReceiver.NOTIFICATION_ID)
-
         when (intent.action) {
             ACTION_SNOOZE -> {
-                val snoozeSeconds = intent.getIntExtra(AlarmReceiver.EXTRA_SNOOZE_SECONDS, 5)
-                val triggerAtMillis = System.currentTimeMillis() + snoozeSeconds * 1000L
+                val alarmId = intent.getIntExtra(AlarmService.EXTRA_ALARM_ID, AlarmStore.TEST_ALARM_ID)
+                val label = intent.getStringExtra(AlarmService.EXTRA_LABEL) ?: "鬧鐘"
+                val snoozeSeconds = intent.getIntExtra(AlarmService.EXTRA_SNOOZE_SECONDS, 5)
+                val snoozeCount = intent.getIntExtra(AlarmService.EXTRA_SNOOZE_COUNT, 0) + 1
+                val isTest = intent.getBooleanExtra(AlarmService.EXTRA_IS_TEST, false)
 
-                val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-                val nextIntent = Intent(context, AlarmReceiver::class.java).apply {
-                    putExtra(AlarmReceiver.EXTRA_SNOOZE_SECONDS, snoozeSeconds)
-                }
-                val pendingIntent = PendingIntent.getBroadcast(
-                    context,
-                    0,
-                    nextIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                AlarmService.stopAlarm(context)
+                AlarmScheduler.scheduleDelayed(
+                    context = context,
+                    delaySeconds = snoozeSeconds,
+                    alarmId = alarmId,
+                    label = label,
+                    snoozeSeconds = snoozeSeconds,
+                    snoozeCount = snoozeCount,
+                    isTest = isTest
                 )
+                AlarmService.notifyStateChanged(context)
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
-                    alarmManager.setAndAllowWhileIdle(
-                        AlarmManager.RTC_WAKEUP,
-                        triggerAtMillis,
-                        pendingIntent
-                    )
-                } else {
-                    alarmManager.setExactAndAllowWhileIdle(
-                        AlarmManager.RTC_WAKEUP,
-                        triggerAtMillis,
-                        pendingIntent
-                    )
-                }
-
-                Toast.makeText(context, "將於 $snoozeSeconds 秒後重響", Toast.LENGTH_SHORT).show()
+                val text = AlarmScheduler.formatSnoozeDuration(snoozeSeconds)
+                Toast.makeText(context, "將於 $text 後重響", Toast.LENGTH_SHORT).show()
             }
 
             ACTION_DISMISS -> {
+                val alarmId = intent.getIntExtra(AlarmService.EXTRA_ALARM_ID, AlarmStore.TEST_ALARM_ID)
+                val isTest = intent.getBooleanExtra(AlarmService.EXTRA_IS_TEST, false)
+
+                AlarmService.stopAlarm(context)
+                AlarmScheduler.cancelDelayed(context)
+
+                if (!isTest && alarmId > 0) {
+                    AlarmScheduler.cancelAlarm(context, alarmId)
+                    AlarmStore.setAlarmEnabled(context, alarmId, false)
+                }
+
+                AlarmService.notifyStateChanged(context)
                 Toast.makeText(context, "鬧鐘已關閉", Toast.LENGTH_SHORT).show()
+            }
+
+            ACTION_CANCEL_SNOOZE -> {
+                val snooze = AlarmStore.getSnoozeState(context)
+                AlarmScheduler.cancelDelayed(context)
+                if (snooze != null && !snooze.isTest && snooze.alarmId > 0) {
+                    AlarmScheduler.cancelAlarm(context, snooze.alarmId)
+                    AlarmStore.setAlarmEnabled(context, snooze.alarmId, false)
+                }
+                AlarmService.notifyStateChanged(context)
+                Toast.makeText(context, "已取消重響", Toast.LENGTH_SHORT).show()
             }
         }
     }

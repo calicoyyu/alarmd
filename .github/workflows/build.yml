@@ -20,18 +20,24 @@ jobs:
           distribution: 'temurin'
 
       - name: Decode fixed debug keystore
-        if: ${{ secrets.DEBUG_KEYSTORE_BASE64 != '' }}
+        env:
+          KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          mkdir -p ~/.android
-          echo "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" | base64 --decode > ~/.android/debug.keystore
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p ~/.android
+            echo "$KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
+          fi
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
+      - name: Download Gradle 8.9
+        run: |
+          curl -fsSL https://services.gradle.org/distributions/gradle-8.9-bin.zip -o /tmp/gradle-8.9.zip
+          unzip -q -o /tmp/gradle-8.9.zip -d /tmp
+          chmod +x /tmp/gradle-8.9/bin/gradle
 
       - name: Build Debug APK
-        run: gradle assembleDebug
+        run: |
+          /tmp/gradle-8.9/bin/gradle --version
+          /tmp/gradle-8.9/bin/gradle assembleDebug --no-daemon
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

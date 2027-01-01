@@ -45,24 +45,48 @@ class AlarmActionReceiver : BroadcastReceiver() {
                 AlarmService.stopAlarm(context)
                 AlarmScheduler.cancelDelayed(context)
 
+                var toastMessage = "鬧鐘已關閉"
                 if (!isTest && alarmId > 0) {
-                    AlarmScheduler.cancelAlarm(context, alarmId)
-                    AlarmStore.setAlarmEnabled(context, alarmId, false)
+                    val item = AlarmStore.getAlarmById(context, alarmId)
+                    if (item != null && item.isRepeating()) {
+                        if (item.enabled) {
+                            AlarmScheduler.scheduleAlarm(
+                                context = context,
+                                item = item,
+                                fromMillis = System.currentTimeMillis() + 2_000L
+                            )
+                            toastMessage = "已關閉這次鬧鐘，下次將於 ${AlarmScheduler.formatNextDateTime(item)}"
+                        }
+                    } else {
+                        AlarmScheduler.cancelAlarm(context, alarmId)
+                        AlarmStore.setAlarmEnabled(context, alarmId, false)
+                    }
                 }
 
                 AlarmService.notifyStateChanged(context)
-                Toast.makeText(context, "鬧鐘已關閉", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
             }
 
             ACTION_CANCEL_SNOOZE -> {
                 val snooze = AlarmStore.getSnoozeState(context)
                 AlarmScheduler.cancelDelayed(context)
+
+                var toastMessage = "已取消重響"
                 if (snooze != null && !snooze.isTest && snooze.alarmId > 0) {
-                    AlarmScheduler.cancelAlarm(context, snooze.alarmId)
-                    AlarmStore.setAlarmEnabled(context, snooze.alarmId, false)
+                    val item = AlarmStore.getAlarmById(context, snooze.alarmId)
+                    if (item != null && item.isRepeating()) {
+                        if (item.enabled) {
+                            AlarmScheduler.scheduleAlarm(context, item)
+                            toastMessage = "已取消重響，下次鬧鐘仍會正常響起"
+                        }
+                    } else {
+                        AlarmScheduler.cancelAlarm(context, snooze.alarmId)
+                        AlarmStore.setAlarmEnabled(context, snooze.alarmId, false)
+                    }
                 }
+
                 AlarmService.notifyStateChanged(context)
-                Toast.makeText(context, "已取消重響", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
             }
         }
     }

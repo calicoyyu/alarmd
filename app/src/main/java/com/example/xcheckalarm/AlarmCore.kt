@@ -11,8 +11,25 @@ import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.Calendar
 import java.util.Locale
+
+enum class RepeatType(val storageKey: String) {
+    ONCE("once"),
+    WEEKLY("weekly"),
+    INTERVAL("interval"),
+    MONTHLY("monthly");
+
+    companion object {
+        fun fromKey(key: String?): RepeatType =
+            entries.firstOrNull { it.storageKey == key } ?: ONCE
+    }
+}
 
 data class AlarmItem(
     val id: Int,
@@ -20,8 +37,20 @@ data class AlarmItem(
     val minute: Int,
     val label: String,
     val snoozeSeconds: Int,
-    val enabled: Boolean
-)
+    val enabled: Boolean,
+    val repeatType: RepeatType = RepeatType.ONCE,
+    val repeatDaysMask: Int = 0,
+    val intervalDays: Int = 2,
+    val anchorDate: String = "",
+    val monthlyDay: Int = 1
+) {
+    fun isRepeating(): Boolean = when (repeatType) {
+        RepeatType.ONCE -> false
+        RepeatType.WEEKLY -> (repeatDaysMask and AlarmStore.MASK_DAILY) != 0
+        RepeatType.INTERVAL -> intervalDays >= 2
+        RepeatType.MONTHLY -> true
+    }
+}
 
 data class SnoozeState(
     val targetMillis: Long,
@@ -65,6 +94,21 @@ object AlarmStore {
     const val TEST_ALARM_ID = -1
     val SNOOZE_OPTIONS = listOf(5, 60, 300, 600, 900)
 
+    const val BIT_MON = 1 shl 0
+    const val BIT_TUE = 1 shl 1
+    const val BIT_WED = 1 shl 2
+    const val BIT_THU = 1 shl 3
+    const val BIT_FRI = 1 shl 4
+    const val BIT_SAT = 1 shl 5
+    const val BIT_SUN = 1 shl 6
+
+    const val MASK_WEEKDAYS = BIT_MON or BIT_TUE or BIT_WED or BIT_THU or BIT_FRI
+    const val MASK_WEEKEND = BIT_SAT or BIT_SUN
+    const val MASK_DAILY = MASK_WEEKDAYS or MASK_WEEKEND
+
+    val WEEKDAY_BITS = listOf(BIT_MON, BIT_TUE, BIT_WED, BIT_THU, BIT_FRI, BIT_SAT, BIT_SUN)
+    val WEEKDAY_LABELS = listOf("一", "二", "三", "四", "五", "六", "日")
+
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -103,6 +147,13 @@ object AlarmStore {
             val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
+                val parsedType = RepeatType.fromKey(obj.optString("repeatType", RepeatType.ONCE.storageKey))
+                val parsedMask = obj.optInt("repeatDaysMask", 0) and MASK_DAILY
+                val normalizedType = if (parsedType == RepeatType.WEEKLY && parsedMask == 0) {
+                    RepeatType.ONCE
+                } else {
+                    parsedType
+                }
                 list.add(
                     AlarmItem(
                         id = obj.getInt("id"),
@@ -110,7 +161,12 @@ object AlarmStore {
                         minute = obj.getInt("minute"),
                         label = obj.optString("label", "鬧鐘"),
                         snoozeSeconds = obj.optInt("snoozeSeconds", 300),
-                        enabled = obj.optBoolean("enabled", true)
+                        enabled = obj.optBoolean("enabled", true),
+                        repeatType = normalizedType,
+                        repeatDaysMask = if (normalizedType == RepeatType.WEEKLY) parsedMask else 0,
+                        intervalDays = obj.optInt("intervalDays", 2).coerceIn(2, 365),
+                        anchorDate = obj.optString("anchorDate", ""),
+                        monthlyDay = obj.optInt("monthlyDay", 1).coerceIn(1, 31)
                     )
                 )
             }
@@ -118,6 +174,9 @@ object AlarmStore {
         }
         return list.sortedWith(compareBy({ it.hour }, { it.minute }, { it.id }))
     }
+
+    fun getAlarmById(context: Context, alarmId: Int): AlarmItem? =
+        getAlarms(context).firstOrNull { it.id == alarmId }
 
     fun saveAlarms(context: Context, alarms: List<AlarmItem>) {
         val arr = JSONArray()
@@ -130,6 +189,11 @@ object AlarmStore {
                     put("label", a.label)
                     put("snoozeSeconds", a.snoozeSeconds)
                     put("enabled", a.enabled)
+                    put("repeatType", a.repeatType.storageKey)
+                    put("repeatDaysMask", a.repeatDaysMask and MASK_DAILY)
+                    put("intervalDays", a.intervalDays.coerceIn(2, 365))
+                    put("anchorDate", a.anchorDate)
+                    put("monthlyDay", a.monthlyDay.coerceIn(1, 31))
                 }
             )
         }
@@ -231,8 +295,12 @@ object AlarmStore {
 object AlarmScheduler {
     private const val REQ_SNOOZE_ALARM = 90001
 
-    fun scheduleAlarm(context: Context, item: AlarmItem): Long {
-        val triggerAt = nextTriggerMillis(item.hour, item.minute)
+    fun scheduleAlarm(
+        context: Context,
+        item: AlarmItem,
+        fromMillis: Long = System.currentTimeMillis()
+    ): Long {
+        val triggerAt = nextTriggerMillis(item, fromMillis)
         val intent = Intent(context, AlarmReceiver::class.java).apply {
             putExtra(AlarmService.EXTRA_ALARM_ID, item.id)
             putExtra(AlarmService.EXTRA_LABEL, item.label)
@@ -365,7 +433,35 @@ object AlarmScheduler {
         }
     }
 
-    fun nextTriggerMillis(hour: Int, minute: Int, nowMillis: Long = System.currentTimeMillis()): Long {
+    fun calendarDayToBit(calendarDay: Int): Int = when (calendarDay) {
+        Calendar.MONDAY -> AlarmStore.BIT_MON
+        Calendar.TUESDAY -> AlarmStore.BIT_TUE
+        Calendar.WEDNESDAY -> AlarmStore.BIT_WED
+        Calendar.THURSDAY -> AlarmStore.BIT_THU
+        Calendar.FRIDAY -> AlarmStore.BIT_FRI
+        Calendar.SATURDAY -> AlarmStore.BIT_SAT
+        Calendar.SUNDAY -> AlarmStore.BIT_SUN
+        else -> 0
+    }
+
+    fun defaultAnchorDate(hour: Int, minute: Int, nowMillis: Long = System.currentTimeMillis()): String {
+        val next = nextOnceMillis(hour, minute, nowMillis)
+        return Instant.ofEpochMilli(next).atZone(ZoneId.systemDefault()).toLocalDate().toString()
+    }
+
+    private fun parseAnchorDate(raw: String, fallbackHour: Int, fallbackMinute: Int, nowMillis: Long): LocalDate {
+        if (raw.isNotBlank()) {
+            try {
+                return LocalDate.parse(raw)
+            } catch (_: Exception) {
+            }
+        }
+        return Instant.ofEpochMilli(nextOnceMillis(fallbackHour, fallbackMinute, nowMillis))
+            .atZone(ZoneId.systemDefault())
+            .toLocalDate()
+    }
+
+    fun nextOnceMillis(hour: Int, minute: Int, nowMillis: Long = System.currentTimeMillis()): Long {
         val cal = Calendar.getInstance().apply {
             timeInMillis = nowMillis
             set(Calendar.HOUR_OF_DAY, hour)
@@ -375,8 +471,93 @@ object AlarmScheduler {
         }
         if (cal.timeInMillis <= nowMillis) {
             cal.add(Calendar.DAY_OF_YEAR, 1)
+            cal.set(Calendar.HOUR_OF_DAY, hour)
+            cal.set(Calendar.MINUTE, minute)
+            cal.set(Calendar.SECOND, 0)
+            cal.set(Calendar.MILLISECOND, 0)
         }
         return cal.timeInMillis
+    }
+
+    fun nextTriggerMillis(item: AlarmItem, nowMillis: Long = System.currentTimeMillis()): Long {
+        return when (item.repeatType) {
+            RepeatType.ONCE -> nextOnceMillis(item.hour, item.minute, nowMillis)
+
+            RepeatType.WEEKLY -> {
+                val mask = item.repeatDaysMask and AlarmStore.MASK_DAILY
+                if (mask == 0) return nextOnceMillis(item.hour, item.minute, nowMillis)
+
+                val cal = Calendar.getInstance().apply {
+                    timeInMillis = nowMillis
+                    set(Calendar.HOUR_OF_DAY, item.hour)
+                    set(Calendar.MINUTE, item.minute)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                for (offset in 0..7) {
+                    if (cal.timeInMillis > nowMillis &&
+                        (mask and calendarDayToBit(cal.get(Calendar.DAY_OF_WEEK))) != 0
+                    ) {
+                        return cal.timeInMillis
+                    }
+                    cal.add(Calendar.DAY_OF_YEAR, 1)
+                    cal.set(Calendar.HOUR_OF_DAY, item.hour)
+                    cal.set(Calendar.MINUTE, item.minute)
+                    cal.set(Calendar.SECOND, 0)
+                    cal.set(Calendar.MILLISECOND, 0)
+                }
+                nextOnceMillis(item.hour, item.minute, nowMillis)
+            }
+
+            RepeatType.INTERVAL -> {
+                val interval = item.intervalDays.coerceIn(2, 365)
+                val anchor = parseAnchorDate(item.anchorDate, item.hour, item.minute, nowMillis)
+                val today = Instant.ofEpochMilli(nowMillis).atZone(ZoneId.systemDefault()).toLocalDate()
+                val daysBetween = ChronoUnit.DAYS.between(anchor, today)
+                var candidateDate = if (daysBetween < 0) {
+                    anchor
+                } else {
+                    val rem = (daysBetween % interval).toInt()
+                    if (rem == 0) today else today.plusDays((interval - rem).toLong())
+                }
+                val cal = Calendar.getInstance().apply {
+                    set(candidateDate.year, candidateDate.monthValue - 1, candidateDate.dayOfMonth, item.hour, item.minute, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                if (cal.timeInMillis <= nowMillis) {
+                    candidateDate = candidateDate.plusDays(interval.toLong())
+                    cal.set(candidateDate.year, candidateDate.monthValue - 1, candidateDate.dayOfMonth, item.hour, item.minute, 0)
+                    cal.set(Calendar.MILLISECOND, 0)
+                }
+                cal.timeInMillis
+            }
+
+            RepeatType.MONTHLY -> {
+                val targetDay = item.monthlyDay.coerceIn(1, 31)
+                val nowCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+                val baseYear = nowCal.get(Calendar.YEAR)
+                val baseMonth = nowCal.get(Calendar.MONTH)
+
+                for (monthOffset in 0..2) {
+                    val cal = Calendar.getInstance().apply {
+                        set(Calendar.YEAR, baseYear)
+                        set(Calendar.MONTH, baseMonth)
+                        set(Calendar.DAY_OF_MONTH, 1)
+                        add(Calendar.MONTH, monthOffset)
+                        val maxDay = getActualMaximum(Calendar.DAY_OF_MONTH)
+                        set(Calendar.DAY_OF_MONTH, targetDay.coerceAtMost(maxDay))
+                        set(Calendar.HOUR_OF_DAY, item.hour)
+                        set(Calendar.MINUTE, item.minute)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    if (cal.timeInMillis > nowMillis) {
+                        return cal.timeInMillis
+                    }
+                }
+                nextOnceMillis(item.hour, item.minute, nowMillis)
+            }
+        }
     }
 
     fun formatTime(hour: Int, minute: Int): String =
@@ -405,24 +586,74 @@ object AlarmScheduler {
         }
     }
 
-    fun formatNextHint(hour: Int, minute: Int): String {
-        val now = System.currentTimeMillis()
-        val target = nextTriggerMillis(hour, minute, now)
-        val todayCal = Calendar.getInstance().apply { timeInMillis = now }
-        val targetCal = Calendar.getInstance().apply { timeInMillis = target }
-        val dayText = if (todayCal.get(Calendar.DAY_OF_YEAR) == targetCal.get(Calendar.DAY_OF_YEAR) &&
-            todayCal.get(Calendar.YEAR) == targetCal.get(Calendar.YEAR)
-        ) "今天" else "明天"
-
-        val diffMin = ((target - now) / 60000L).coerceAtLeast(1L)
-        val h = diffMin / 60
-        val m = diffMin % 60
-        val remain = when {
-            h > 0 && m > 0 -> "${h} 小時 ${m} 分後"
-            h > 0 -> "${h} 小時後"
-            else -> "${m} 分鐘後"
+    fun formatRepeatSummary(item: AlarmItem): String = when (item.repeatType) {
+        RepeatType.ONCE -> "單次"
+        RepeatType.WEEKLY -> {
+            val mask = item.repeatDaysMask and AlarmStore.MASK_DAILY
+            when (mask) {
+                0 -> "單次"
+                AlarmStore.MASK_DAILY -> "每天"
+                AlarmStore.MASK_WEEKDAYS -> "工作日"
+                AlarmStore.MASK_WEEKEND -> "週末"
+                else -> {
+                    val days = AlarmStore.WEEKDAY_BITS.indices
+                        .filter { (mask and AlarmStore.WEEKDAY_BITS[it]) != 0 }
+                        .joinToString("、") { AlarmStore.WEEKDAY_LABELS[it] }
+                    "每週$days"
+                }
+            }
         }
-        return "$dayText · $remain"
+        RepeatType.INTERVAL -> "每 ${item.intervalDays.coerceIn(2, 365)} 天"
+        RepeatType.MONTHLY -> "每月 ${item.monthlyDay.coerceIn(1, 31)} 號"
+    }
+
+    private fun weekdayChar(dayOfWeek: DayOfWeek): String = when (dayOfWeek) {
+        DayOfWeek.MONDAY -> "一"
+        DayOfWeek.TUESDAY -> "二"
+        DayOfWeek.WEDNESDAY -> "三"
+        DayOfWeek.THURSDAY -> "四"
+        DayOfWeek.FRIDAY -> "五"
+        DayOfWeek.SATURDAY -> "六"
+        DayOfWeek.SUNDAY -> "日"
+    }
+
+    private fun formatRelativeDayLabel(nowMillis: Long, targetMillis: Long): String {
+        val nowDate = Instant.ofEpochMilli(nowMillis).atZone(ZoneId.systemDefault()).toLocalDate()
+        val targetDate = Instant.ofEpochMilli(targetMillis).atZone(ZoneId.systemDefault()).toLocalDate()
+        val dayDiff = ChronoUnit.DAYS.between(nowDate, targetDate)
+        val dayChar = weekdayChar(targetDate.dayOfWeek)
+        return when (dayDiff) {
+            0L -> "今天"
+            1L -> "明天"
+            2L -> "後天"
+            else -> "${targetDate.monthValue}月${targetDate.dayOfMonth}日（週${dayChar}）"
+        }
+    }
+
+    fun formatNextDateTime(item: AlarmItem): String {
+        val now = System.currentTimeMillis()
+        val target = nextTriggerMillis(item, now)
+        val dayLabel = formatRelativeDayLabel(now, target)
+        return "$dayLabel ${formatTime(item.hour, item.minute)}"
+    }
+
+    fun formatNextHint(item: AlarmItem): String {
+        val now = System.currentTimeMillis()
+        val target = nextTriggerMillis(item, now)
+        val dayLabel = formatRelativeDayLabel(now, target)
+
+        val diffMin = ((target - now + 59_999L) / 60_000L).coerceAtLeast(1L)
+        val days = diffMin / (24L * 60L)
+        val hours = (diffMin % (24L * 60L)) / 60L
+        val mins = diffMin % 60L
+        val remain = when {
+            days > 0 && hours > 0 -> "${days} 天 ${hours} 小時後"
+            days > 0 -> "${days} 天後"
+            hours > 0 && mins > 0 -> "${hours} 小時 ${mins} 分後"
+            hours > 0 -> "${hours} 小時後"
+            else -> "${mins} 分鐘後"
+        }
+        return "$dayLabel · $remain"
     }
 }
 

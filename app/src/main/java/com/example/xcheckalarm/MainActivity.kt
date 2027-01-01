@@ -42,6 +42,16 @@ import java.util.Locale
 
 class MainActivity : Activity() {
 
+    private enum class SchedulePreset {
+        ONCE,
+        DAILY,
+        WEEKDAYS,
+        WEEKEND,
+        CUSTOM_WEEKLY,
+        INTERVAL,
+        MONTHLY
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private var receiverRegistered = false
 
@@ -192,41 +202,33 @@ class MainActivity : Activity() {
             setPadding(hPad, UiHelper.dp(this@MainActivity, 16), hPad, UiHelper.dp(this@MainActivity, 28))
         }
 
-        // 1. 頂部列（標題 + 深淺色切換 + 右上角「立即試響」）
         content.addView(buildHeader(p))
         content.addView(spacer(14))
 
-        // 2. 權限狀態提醒卡片（若權限齊全會自動隱藏）
         val permCard = buildPermissionBanner(p)
         if (permCard != null) {
             content.addView(permCard)
             content.addView(spacer(12))
         }
 
-        // 3. 若鬧鐘正在響起，顯示快速回到響鈴畫面橫幅
         val ringState = AlarmStore.getRingingState(this)
         if (ringState.isRinging) {
             content.addView(buildRingingBanner(p, ringState))
             content.addView(spacer(12))
         }
 
-        // 4. 重響／鎖屏測試倒數卡片
         snoozeBannerCard = buildSnoozeBanner(p)
         content.addView(snoozeBannerCard)
 
-        // 5. 即時數位時鐘卡片
         content.addView(buildClockCard(p))
         content.addView(spacer(14))
 
-        // 6. 預設重響間隔與鎖屏測試卡片
         content.addView(buildSnoozeSelectorCard(p))
         content.addView(spacer(18))
 
-        // 7. 鬧鐘清單標題 + 新增按鈕
         content.addView(buildAlarmListHeader(p))
         content.addView(spacer(10))
 
-        // 8. 鬧鐘列表
         val alarms = AlarmStore.getAlarms(this)
         if (alarms.isEmpty()) {
             content.addView(buildEmptyCard(p))
@@ -238,8 +240,6 @@ class MainActivity : Activity() {
         }
 
         content.addView(spacer(16))
-
-        // 9. 電池最佳化提示
         content.addView(buildBatteryTip(p))
 
         scroll.addView(
@@ -344,9 +344,7 @@ class MainActivity : Activity() {
         })
         card.addView(spacer(8))
 
-        val btns = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
+        val btns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         if (missingNotif) {
             btns.addView(createWarnPill(p, "開啟通知") {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -383,9 +381,7 @@ class MainActivity : Activity() {
             })
         }
 
-        val hScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-        }
+        val hScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         hScroll.addView(btns)
         card.addView(hScroll)
         return card
@@ -670,7 +666,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         })
         card.addView(TextView(this).apply {
-            text = "點右上角「+ 新增鬧鐘」，或先按「立即試響」體驗 ✕ / ✓"
+            text = "點右上角「+ 新增鬧鐘」，支援每天、工作日、每週、每 N 天與每月排程"
             textSize = 13f
             setTextColor(p.textMuted)
             gravity = Gravity.CENTER
@@ -691,6 +687,11 @@ class MainActivity : Activity() {
         }
 
         val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         val timeText = TextView(this).apply {
             text = AlarmScheduler.formatTime(item.hour, item.minute)
             textSize = 32f
@@ -698,15 +699,48 @@ class MainActivity : Activity() {
             fontFeatureSettings = "tnum"
             setTextColor(p.textPrimary)
         }
+        val repeatBadge = TextView(this).apply {
+            val isRep = item.isRepeating()
+            text = AlarmScheduler.formatRepeatSummary(item)
+            textSize = 11f
+            typeface = Typeface.create(Typeface.DEFAULT, if (isRep) Typeface.BOLD else Typeface.NORMAL)
+            setTextColor(if (isRep && item.enabled) p.accent else p.textMuted)
+            background = UiHelper.roundedBg(
+                this@MainActivity,
+                if (isRep && item.enabled) p.accentSoft else p.cardElevated,
+                999f
+            )
+            setPadding(
+                UiHelper.dp(this@MainActivity, 8),
+                UiHelper.dp(this@MainActivity, 3),
+                UiHelper.dp(this@MainActivity, 8),
+                UiHelper.dp(this@MainActivity, 3)
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                leftMargin = UiHelper.dp(this@MainActivity, 10)
+            }
+        }
+        topRow.addView(timeText)
+        topRow.addView(repeatBadge)
+
         val metaText = TextView(this).apply {
             val snoozeText = AlarmScheduler.formatSnoozeDuration(item.snoozeSeconds)
-            val next = if (item.enabled) " · ${AlarmScheduler.formatNextHint(item.hour, item.minute)}" else " · 已停用"
-            text = "${item.label} · 重響 $snoozeText$next"
+            text = "${item.label} · 重響 $snoozeText"
             textSize = 12f
             setTextColor(p.textSecondary)
         }
-        left.addView(timeText)
+        val nextText = TextView(this).apply {
+            text = if (item.enabled) "下次：${AlarmScheduler.formatNextHint(item)}" else "已停用"
+            textSize = 12f
+            setTextColor(if (item.enabled) p.textMuted else p.textMuted)
+            setPadding(0, UiHelper.dp(this@MainActivity, 2), 0, 0)
+        }
+        left.addView(topRow)
         left.addView(metaText)
+        left.addView(nextText)
 
         val deleteBtn = TextView(this).apply {
             text = "刪除"
@@ -786,17 +820,35 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun detectPreset(type: RepeatType, mask: Int): SchedulePreset = when (type) {
+        RepeatType.ONCE -> SchedulePreset.ONCE
+        RepeatType.INTERVAL -> SchedulePreset.INTERVAL
+        RepeatType.MONTHLY -> SchedulePreset.MONTHLY
+        RepeatType.WEEKLY -> when (mask and AlarmStore.MASK_DAILY) {
+            0 -> SchedulePreset.ONCE
+            AlarmStore.MASK_DAILY -> SchedulePreset.DAILY
+            AlarmStore.MASK_WEEKDAYS -> SchedulePreset.WEEKDAYS
+            AlarmStore.MASK_WEEKEND -> SchedulePreset.WEEKEND
+            else -> SchedulePreset.CUSTOM_WEEKLY
+        }
+    }
+
     private fun showAlarmEditorDialog(existing: AlarmItem?) {
         val isDark = AlarmStore.isDarkMode(this)
         val p = ThemePalette.of(isDark)
         val cal = Calendar.getInstance().apply { add(Calendar.MINUTE, 1) }
 
         var selectedSnooze = existing?.snoozeSeconds ?: AlarmStore.getDefaultSnoozeSeconds(this)
+        var selectedType = existing?.repeatType ?: RepeatType.ONCE
+        var selectedMask = (existing?.repeatDaysMask ?: 0) and AlarmStore.MASK_DAILY
+        var selectedInterval = (existing?.intervalDays ?: 2).coerceIn(2, 365)
+        var selectedMonthlyDay = (existing?.monthlyDay ?: cal.get(Calendar.DAY_OF_MONTH)).coerceIn(1, 31)
 
+        val dialogScroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val pad = UiHelper.dp(this@MainActivity, 20)
-            setPadding(pad, UiHelper.dp(this@MainActivity, 12), pad, UiHelper.dp(this@MainActivity, 4))
+            val pad = UiHelper.dp(this@MainActivity, 18)
+            setPadding(pad, UiHelper.dp(this@MainActivity, 10), pad, UiHelper.dp(this@MainActivity, 6))
         }
 
         val timePicker = TimePicker(this).apply {
@@ -807,26 +859,396 @@ class MainActivity : Activity() {
         container.addView(timePicker)
 
         val labelInput = EditText(this).apply {
-            hint = "標籤（選填，例如：起床）"
+            hint = "標籤（選填，例如：起床、吃藥）"
             inputType = InputType.TYPE_CLASS_TEXT
             setText(existing?.label ?: "")
             setTextColor(p.textPrimary)
             setHintTextColor(p.textMuted)
         }
-        container.addView(spacer(10))
+        container.addView(spacer(6))
         container.addView(labelInput)
-        container.addView(spacer(12))
+        container.addView(spacer(14))
 
+        // 重複排程區
+        container.addView(TextView(this).apply {
+            text = "重複排程"
+            textSize = 13f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(p.textSecondary)
+        })
+        container.addView(spacer(8))
+
+        val presetButtons = mutableListOf<Pair<SchedulePreset, TextView>>()
+        val weekdayButtons = mutableListOf<Pair<Int, TextView>>()
+        val intervalQuickButtons = mutableListOf<Pair<Int, TextView>>()
+        val monthlyQuickButtons = mutableListOf<Pair<Int, TextView>>()
+
+        val weekdaySection = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = UiHelper.dp(this@MainActivity, 10) }
+        }
+
+        val intervalSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = UiHelper.dp(this@MainActivity, 10) }
+        }
+        val intervalValueText = TextView(this).apply {
+            textSize = 15f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(p.textPrimary)
+            gravity = Gravity.CENTER
+        }
+
+        val monthlySection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = UiHelper.dp(this@MainActivity, 10) }
+        }
+        val monthlyValueText = TextView(this).apply {
+            textSize = 15f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(p.textPrimary)
+            gravity = Gravity.CENTER
+        }
+
+        val previewText = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(p.accent)
+            background = UiHelper.roundedBg(this@MainActivity, p.accentSoft, 10f)
+            setPadding(
+                UiHelper.dp(this@MainActivity, 12),
+                UiHelper.dp(this@MainActivity, 8),
+                UiHelper.dp(this@MainActivity, 12),
+                UiHelper.dp(this@MainActivity, 8)
+            )
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = UiHelper.dp(this@MainActivity, 10) }
+        }
+
+        fun resolveAnchorForInterval(): String {
+            return if (
+                existing != null &&
+                existing.repeatType == RepeatType.INTERVAL &&
+                existing.hour == timePicker.hour &&
+                existing.minute == timePicker.minute &&
+                existing.intervalDays == selectedInterval &&
+                existing.anchorDate.isNotBlank()
+            ) {
+                existing.anchorDate
+            } else {
+                AlarmScheduler.defaultAnchorDate(timePicker.hour, timePicker.minute)
+            }
+        }
+
+        fun refreshScheduleUi() {
+            val activePreset = detectPreset(selectedType, selectedMask)
+            for ((preset, tv) in presetButtons) {
+                val active = preset == activePreset
+                tv.setTextColor(if (active) p.accent else p.textSecondary)
+                tv.typeface = Typeface.create(Typeface.DEFAULT, if (active) Typeface.BOLD else Typeface.NORMAL)
+                tv.background = UiHelper.roundedBg(
+                    this@MainActivity,
+                    if (active) p.accentSoft else p.cardElevated,
+                    999f,
+                    if (active) p.accent else null
+                )
+            }
+
+            weekdaySection.visibility = if (selectedType == RepeatType.WEEKLY) View.VISIBLE else View.GONE
+            intervalSection.visibility = if (selectedType == RepeatType.INTERVAL) View.VISIBLE else View.GONE
+            monthlySection.visibility = if (selectedType == RepeatType.MONTHLY) View.VISIBLE else View.GONE
+
+            for ((bit, tv) in weekdayButtons) {
+                val selected = (selectedMask and bit) != 0
+                tv.setTextColor(if (selected) Color.WHITE else p.textSecondary)
+                tv.typeface = Typeface.create(Typeface.DEFAULT, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                tv.background = UiHelper.roundedBg(
+                    this@MainActivity,
+                    if (selected) p.accent else p.cardElevated,
+                    999f
+                )
+            }
+
+            intervalValueText.text = "每 $selectedInterval 天"
+            for ((d, tv) in intervalQuickButtons) {
+                val active = d == selectedInterval
+                tv.setTextColor(if (active) p.accent else p.textSecondary)
+                tv.typeface = Typeface.create(Typeface.DEFAULT, if (active) Typeface.BOLD else Typeface.NORMAL)
+                tv.background = UiHelper.roundedBg(
+                    this@MainActivity,
+                    if (active) p.accentSoft else p.cardElevated,
+                    999f,
+                    if (active) p.accent else null
+                )
+            }
+
+            monthlyValueText.text = "每月 $selectedMonthlyDay 號"
+            for ((d, tv) in monthlyQuickButtons) {
+                val active = d == selectedMonthlyDay
+                tv.setTextColor(if (active) p.accent else p.textSecondary)
+                tv.typeface = Typeface.create(Typeface.DEFAULT, if (active) Typeface.BOLD else Typeface.NORMAL)
+                tv.background = UiHelper.roundedBg(
+                    this@MainActivity,
+                    if (active) p.accentSoft else p.cardElevated,
+                    999f,
+                    if (active) p.accent else null
+                )
+            }
+
+            val previewItem = AlarmItem(
+                id = 0,
+                hour = timePicker.hour,
+                minute = timePicker.minute,
+                label = "",
+                snoozeSeconds = selectedSnooze,
+                enabled = true,
+                repeatType = selectedType,
+                repeatDaysMask = if (selectedType == RepeatType.WEEKLY) selectedMask else 0,
+                intervalDays = selectedInterval,
+                anchorDate = if (selectedType == RepeatType.INTERVAL) resolveAnchorForInterval() else "",
+                monthlyDay = selectedMonthlyDay
+            )
+            previewText.text = "${AlarmScheduler.formatRepeatSummary(previewItem)} · 下次：${AlarmScheduler.formatNextDateTime(previewItem)}"
+        }
+
+        fun makePresetChip(preset: SchedulePreset, label: String): TextView {
+            return TextView(this).apply {
+                text = label
+                textSize = 12f
+                setPadding(
+                    UiHelper.dp(this@MainActivity, 12),
+                    UiHelper.dp(this@MainActivity, 7),
+                    UiHelper.dp(this@MainActivity, 12),
+                    UiHelper.dp(this@MainActivity, 7)
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = UiHelper.dp(this@MainActivity, 6) }
+                setOnClickListener {
+                    when (preset) {
+                        SchedulePreset.ONCE -> {
+                            selectedType = RepeatType.ONCE
+                            selectedMask = 0
+                        }
+                        SchedulePreset.DAILY -> {
+                            selectedType = RepeatType.WEEKLY
+                            selectedMask = AlarmStore.MASK_DAILY
+                        }
+                        SchedulePreset.WEEKDAYS -> {
+                            selectedType = RepeatType.WEEKLY
+                            selectedMask = AlarmStore.MASK_WEEKDAYS
+                        }
+                        SchedulePreset.WEEKEND -> {
+                            selectedType = RepeatType.WEEKLY
+                            selectedMask = AlarmStore.MASK_WEEKEND
+                        }
+                        SchedulePreset.CUSTOM_WEEKLY -> {
+                            selectedType = RepeatType.WEEKLY
+                            if (selectedMask == 0 ||
+                                selectedMask == AlarmStore.MASK_DAILY ||
+                                selectedMask == AlarmStore.MASK_WEEKDAYS ||
+                                selectedMask == AlarmStore.MASK_WEEKEND
+                            ) {
+                                val todayBit = AlarmScheduler.calendarDayToBit(Calendar.getInstance().get(Calendar.DAY_OF_WEEK))
+                                selectedMask = if (selectedMask == 0) todayBit else selectedMask
+                            }
+                        }
+                        SchedulePreset.INTERVAL -> {
+                            selectedType = RepeatType.INTERVAL
+                        }
+                        SchedulePreset.MONTHLY -> {
+                            selectedType = RepeatType.MONTHLY
+                        }
+                    }
+                    refreshScheduleUi()
+                }
+            }.also { presetButtons.add(preset to it) }
+        }
+
+        val presetRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        presetRow1.addView(makePresetChip(SchedulePreset.ONCE, "單次"))
+        presetRow1.addView(makePresetChip(SchedulePreset.DAILY, "每天"))
+        presetRow1.addView(makePresetChip(SchedulePreset.WEEKDAYS, "工作日"))
+        presetRow1.addView(makePresetChip(SchedulePreset.WEEKEND, "週末"))
+        val presetScroll1 = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        presetScroll1.addView(presetRow1)
+        container.addView(presetScroll1)
+
+        container.addView(spacer(6))
+
+        val presetRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        presetRow2.addView(makePresetChip(SchedulePreset.CUSTOM_WEEKLY, "每週自訂"))
+        presetRow2.addView(makePresetChip(SchedulePreset.INTERVAL, "每 N 天"))
+        presetRow2.addView(makePresetChip(SchedulePreset.MONTHLY, "每月"))
+        val presetScroll2 = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        presetScroll2.addView(presetRow2)
+        container.addView(presetScroll2)
+
+        // 星期一～日複選按鈕
+        for (i in AlarmStore.WEEKDAY_BITS.indices) {
+            val bit = AlarmStore.WEEKDAY_BITS[i]
+            val slot = LinearLayout(this).apply {
+                gravity = Gravity.CENTER
+            }
+            val circleSize = UiHelper.dp(this, 34)
+            val btn = TextView(this).apply {
+                text = AlarmStore.WEEKDAY_LABELS[i]
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setOnClickListener {
+                    val toggled = selectedMask xor bit
+                    if (toggled == 0) {
+                        selectedType = RepeatType.ONCE
+                        selectedMask = 0
+                    } else {
+                        selectedType = RepeatType.WEEKLY
+                        selectedMask = toggled
+                    }
+                    refreshScheduleUi()
+                }
+            }
+            weekdayButtons.add(bit to btn)
+            slot.addView(btn, LinearLayout.LayoutParams(circleSize, circleSize))
+            weekdaySection.addView(slot, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        container.addView(weekdaySection)
+
+        // 每 N 天調整區
+        val intervalQuickRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (d in listOf(2, 3, 4, 5, 7, 14)) {
+            val tv = TextView(this).apply {
+                text = "${d}天"
+                textSize = 12f
+                setPadding(
+                    UiHelper.dp(this@MainActivity, 11),
+                    UiHelper.dp(this@MainActivity, 6),
+                    UiHelper.dp(this@MainActivity, 11),
+                    UiHelper.dp(this@MainActivity, 6)
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = UiHelper.dp(this@MainActivity, 6) }
+                setOnClickListener {
+                    selectedInterval = d
+                    refreshScheduleUi()
+                }
+            }
+            intervalQuickButtons.add(d to tv)
+            intervalQuickRow.addView(tv)
+        }
+        val intervalQuickScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        intervalQuickScroll.addView(intervalQuickRow)
+        intervalSection.addView(intervalQuickScroll)
+
+        val intervalStepper = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = UiHelper.dp(this@MainActivity, 8) }
+        }
+        val intervalMinus = createStepperButton(p, "−") {
+            selectedInterval = (selectedInterval - 1).coerceAtLeast(2)
+            refreshScheduleUi()
+        }
+        val intervalPlus = createStepperButton(p, "+") {
+            selectedInterval = (selectedInterval + 1).coerceAtMost(365)
+            refreshScheduleUi()
+        }
+        intervalStepper.addView(intervalMinus)
+        intervalStepper.addView(intervalValueText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        intervalStepper.addView(intervalPlus)
+        intervalSection.addView(intervalStepper)
+        container.addView(intervalSection)
+
+        // 每月指定日期調整區
+        val monthlyQuickRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((d, label) in listOf(1 to "1 號", 15 to "15 號", 28 to "28 號", 31 to "月底(31)")) {
+            val tv = TextView(this).apply {
+                text = label
+                textSize = 12f
+                setPadding(
+                    UiHelper.dp(this@MainActivity, 11),
+                    UiHelper.dp(this@MainActivity, 6),
+                    UiHelper.dp(this@MainActivity, 11),
+                    UiHelper.dp(this@MainActivity, 6)
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = UiHelper.dp(this@MainActivity, 6) }
+                setOnClickListener {
+                    selectedMonthlyDay = d
+                    refreshScheduleUi()
+                }
+            }
+            monthlyQuickButtons.add(d to tv)
+            monthlyQuickRow.addView(tv)
+        }
+        val monthlyQuickScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        monthlyQuickScroll.addView(monthlyQuickRow)
+        monthlySection.addView(monthlyQuickScroll)
+
+        val monthlyStepper = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = UiHelper.dp(this@MainActivity, 8) }
+        }
+        val monthlyMinus = createStepperButton(p, "−") {
+            selectedMonthlyDay = (selectedMonthlyDay - 1).coerceAtLeast(1)
+            refreshScheduleUi()
+        }
+        val monthlyPlus = createStepperButton(p, "+") {
+            selectedMonthlyDay = (selectedMonthlyDay + 1).coerceAtMost(31)
+            refreshScheduleUi()
+        }
+        monthlyStepper.addView(monthlyMinus)
+        monthlyStepper.addView(monthlyValueText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        monthlyStepper.addView(monthlyPlus)
+        monthlySection.addView(monthlyStepper)
+        monthlySection.addView(TextView(this).apply {
+            text = "若當月沒有該日期（例如 2 月 31 號），將自動調整至當月最後一天"
+            textSize = 11f
+            setTextColor(p.textMuted)
+            setPadding(0, UiHelper.dp(this@MainActivity, 6), 0, 0)
+        })
+        container.addView(monthlySection)
+
+        container.addView(previewText)
+        refreshScheduleUi()
+        timePicker.setOnTimeChangedListener { _, _, _ -> refreshScheduleUi() }
+
+        // 重響間隔區
+        container.addView(spacer(14))
         container.addView(TextView(this).apply {
             text = "此鬧鐘重響間隔"
             textSize = 13f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             setTextColor(p.textSecondary)
         })
         container.addView(spacer(8))
 
         val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val chipViews = mutableListOf<Pair<Int, TextView>>()
-        fun refreshChips() {
+        fun refreshSnoozeChips() {
             for ((sec, tv) in chipViews) {
                 val active = sec == selectedSnooze
                 tv.setTextColor(if (active) p.accent else p.textSecondary)
@@ -855,17 +1277,25 @@ class MainActivity : Activity() {
                 ).apply { rightMargin = UiHelper.dp(this@MainActivity, 6) }
                 setOnClickListener {
                     selectedSnooze = sec
-                    refreshChips()
+                    refreshSnoozeChips()
                 }
             }
             chipViews.add(sec to tv)
             chipRow.addView(tv)
         }
-        refreshChips()
+        refreshSnoozeChips()
 
         val hScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         hScroll.addView(chipRow)
         container.addView(hScroll)
+
+        dialogScroll.addView(
+            container,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
 
         val dialogTheme = if (isDark) {
             android.R.style.Theme_Material_Dialog_Alert
@@ -875,11 +1305,21 @@ class MainActivity : Activity() {
 
         AlertDialog.Builder(this, dialogTheme)
             .setTitle(if (existing == null) "新增鬧鐘" else "編輯鬧鐘")
-            .setView(container)
+            .setView(dialogScroll)
             .setNegativeButton("取消", null)
             .setPositiveButton("儲存") { _, _ ->
                 if (!hasNotificationPermission()) {
                     requestNotificationPermissionIfNeeded()
+                }
+                val finalType = if (selectedType == RepeatType.WEEKLY && selectedMask == 0) {
+                    RepeatType.ONCE
+                } else {
+                    selectedType
+                }
+                val finalAnchor = if (finalType == RepeatType.INTERVAL) {
+                    resolveAnchorForInterval()
+                } else {
+                    ""
                 }
                 val label = labelInput.text.toString().trim().ifEmpty { "鬧鐘" }
                 val id = existing?.id ?: AlarmStore.nextAlarmId(this)
@@ -889,18 +1329,37 @@ class MainActivity : Activity() {
                     minute = timePicker.minute,
                     label = label,
                     snoozeSeconds = selectedSnooze,
-                    enabled = true
+                    enabled = true,
+                    repeatType = finalType,
+                    repeatDaysMask = if (finalType == RepeatType.WEEKLY) selectedMask else 0,
+                    intervalDays = selectedInterval,
+                    anchorDate = finalAnchor,
+                    monthlyDay = selectedMonthlyDay
                 )
                 AlarmStore.upsertAlarm(this, item)
                 AlarmScheduler.scheduleAlarm(this, item)
                 Toast.makeText(
                     this,
-                    "已設定 ${AlarmScheduler.formatTime(item.hour, item.minute)}（${AlarmScheduler.formatNextHint(item.hour, item.minute)}）",
+                    "已設定 ${AlarmScheduler.formatTime(item.hour, item.minute)}（${AlarmScheduler.formatRepeatSummary(item)} · ${AlarmScheduler.formatNextHint(item)}）",
                     Toast.LENGTH_SHORT
                 ).show()
                 renderAll()
             }
             .show()
+    }
+
+    private fun createStepperButton(p: ThemePalette, symbol: String, onClick: () -> Unit): TextView {
+        val size = UiHelper.dp(this, 38)
+        return TextView(this).apply {
+            text = symbol
+            textSize = 20f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(p.textPrimary)
+            gravity = Gravity.CENTER
+            background = UiHelper.rippleBg(this@MainActivity, p.cardElevated, 10f, p.ripple, p.border)
+            layoutParams = LinearLayout.LayoutParams(size, size)
+            setOnClickListener { onClick() }
+        }
     }
 
     private fun triggerImmediateTest() {

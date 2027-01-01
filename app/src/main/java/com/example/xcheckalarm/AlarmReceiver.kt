@@ -20,9 +20,18 @@ class AlarmReceiver : BroadcastReceiver() {
             val isSnooze = intent.getBooleanExtra(AlarmService.EXTRA_IS_SNOOZE, false)
             val isTest = intent.getBooleanExtra(AlarmService.EXTRA_IS_TEST, false)
 
-            // 已準時響起，清除等待中的重響／鎖屏測試倒數狀態
             if (isSnooze || isTest) {
                 AlarmStore.clearSnooze(context)
+            } else if (alarmId > 0) {
+                // 重複鬧鐘響起時即先排定下一次觸發
+                val item = AlarmStore.getAlarmById(context, alarmId)
+                if (item != null && item.enabled && item.isRepeating()) {
+                    AlarmScheduler.scheduleAlarm(
+                        context = context,
+                        item = item,
+                        fromMillis = System.currentTimeMillis() + 2_000L
+                    )
+                }
             }
 
             AlarmService.start(
@@ -46,10 +55,13 @@ class AlarmReceiver : BroadcastReceiver() {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED ||
-            intent.action == Intent.ACTION_MY_PACKAGE_REPLACED
-        ) {
-            AlarmScheduler.rescheduleAllEnabled(context)
+        when (intent.action) {
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED -> {
+                AlarmScheduler.rescheduleAllEnabled(context)
+            }
         }
     }
 }
